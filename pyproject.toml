@@ -1,0 +1,11 @@
+[project]
+name = "audio-comm"
+version = "0.1.0"
+description = "Comunicacion de texto via audio"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "scipy",
+    "sounddevice",
+    "rich",
+]
