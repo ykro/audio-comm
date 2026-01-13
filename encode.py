@@ -7,6 +7,7 @@ from scipy.io import wavfile
 from rich.console import Console
 
 from modes import get_mode, MODES
+from modes.air import encode_for_air
 
 console = Console()
 SAMPLE_RATE = 44100
@@ -25,6 +26,11 @@ def main():
         "--output", "-o",
         default="audio.wav",
         help="Archivo de salida (default: audio.wav)"
+    )
+    parser.add_argument(
+        "--air", "-a",
+        action="store_true",
+        help="Optimizar audio para transmision por aire (boost de volumen)"
     )
     args = parser.parse_args()
 
@@ -45,6 +51,11 @@ def main():
     # Codificar
     audio = mode.encode(text)
 
+    # Optimizar para aire si se solicita
+    if args.air:
+        console.print("[cyan]Aplicando optimizacion para aire...[/cyan]")
+        audio = encode_for_air(audio, boost_db=3.0)
+
     # Normalizar a 16-bit
     audio_normalized = np.int16(audio * 32767 * 0.8)
 
@@ -55,6 +66,8 @@ def main():
 
     console.print(f"[green]Archivo generado:[/green] {args.output}")
     console.print(f"[dim]Duracion: {duration:.2f}s ({speed:.1f} chars/s)[/dim]")
+    if args.air:
+        console.print("[dim]Audio optimizado para transmision por aire[/dim]")
 
 
 if __name__ == "__main__":

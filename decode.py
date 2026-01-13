@@ -8,8 +8,10 @@ from scipy.io import wavfile
 from rich.console import Console
 from rich.live import Live
 from rich.panel import Panel
+from rich.table import Table
 
 from modes import get_mode, MODES
+from modes.air import preprocess_for_air, detect_signal_quality
 
 console = Console()
 SAMPLE_RATE = 44100
@@ -60,7 +62,7 @@ def decode_realtime(mode):
             console.print("\n[yellow]No se detecto ninguna senal[/yellow]")
 
 
-def decode_file(mode, filepath: str):
+def decode_file(mode, filepath: str, use_air: bool = False):
     """Decodifica audio desde archivo WAV."""
     console.print(f"[cyan]Decodificando archivo:[/cyan] {filepath}")
 
@@ -79,6 +81,27 @@ def decode_file(mode, filepath: str):
     # Convertir a mono si es estereo
     if len(audio.shape) > 1:
         audio = audio[:, 0]
+
+    # Preprocesar para transmision por aire
+    if use_air:
+        console.print("[cyan]Aplicando preprocesamiento para aire...[/cyan]")
+
+        # Analizar calidad de senal
+        quality = detect_signal_quality(audio)
+
+        table = Table(title="Calidad de Senal")
+        table.add_column("Metrica", style="cyan")
+        table.add_column("Valor", style="green")
+
+        table.add_row("Calidad", quality["quality"])
+        table.add_row("SNR", f"{quality['snr_db']} dB" if quality["snr_db"] else "N/A")
+        table.add_row("Nivel RMS", str(quality["level"]))
+        table.add_row("Modo recomendado", quality["recommended_mode"] or "N/A")
+
+        console.print(table)
+
+        # Aplicar preprocesamiento
+        audio = preprocess_for_air(audio)
 
     # Usar decode_full para MFSK y OFDM
     if hasattr(mode, 'decode_full'):
@@ -100,7 +123,7 @@ def decode_file(mode, filepath: str):
         console.print("[yellow]No se pudo decodificar el mensaje[/yellow]")
 
 
-def decode_recording(mode, duration: float):
+def decode_recording(mode, duration: float, use_air: bool = False):
     """Graba audio y luego decodifica."""
     console.print(f"[cyan]Grabando {duration}s de audio...[/cyan]")
 
@@ -111,6 +134,25 @@ def decode_recording(mode, duration: float):
     console.print("[cyan]Decodificando...[/cyan]")
 
     audio = audio.flatten()
+
+    # Preprocesar para transmision por aire
+    if use_air:
+        console.print("[cyan]Aplicando preprocesamiento para aire...[/cyan]")
+
+        quality = detect_signal_quality(audio)
+
+        table = Table(title="Calidad de Senal")
+        table.add_column("Metrica", style="cyan")
+        table.add_column("Valor", style="green")
+
+        table.add_row("Calidad", quality["quality"])
+        table.add_row("SNR", f"{quality['snr_db']} dB" if quality["snr_db"] else "N/A")
+        table.add_row("Nivel RMS", str(quality["level"]))
+        table.add_row("Modo recomendado", quality["recommended_mode"] or "N/A")
+
+        console.print(table)
+
+        audio = preprocess_for_air(audio)
 
     if hasattr(mode, 'decode_full'):
         text = mode.decode_full(audio)
@@ -150,22 +192,27 @@ def main():
         type=float,
         help="Grabar N segundos y decodificar"
     )
+    parser.add_argument(
+        "--air", "-a",
+        action="store_true",
+        help="Aplicar preprocesamiento para transmision por aire (AGC, filtro)"
+    )
     args = parser.parse_args()
 
     mode = get_mode(args.mode)
     console.print(f"[cyan]Modo:[/cyan] {mode.name} - {mode.description}")
 
     if args.file:
-        decode_file(mode, args.file)
+        decode_file(mode, args.file, use_air=args.air)
     elif args.record:
-        decode_recording(mode, args.record)
+        decode_recording(mode, args.record, use_air=args.air)
     else:
         if args.mode == "fsk":
             decode_realtime(mode)
         else:
             console.print("[yellow]Modos MFSK/OFDM requieren --file o --record[/yellow]")
-            console.print("[dim]Ejemplo: decode.py -m mfsk -f audio.wav[/dim]")
-            console.print("[dim]Ejemplo: decode.py -m mfsk -r 5[/dim]")
+            console.print("[dim]Ejemplo: decode.py -m ofdm -f audio.wav[/dim]")
+            console.print("[dim]Ejemplo: decode.py -m ofdm -r 5 --air[/dim]")
 
 
 if __name__ == "__main__":

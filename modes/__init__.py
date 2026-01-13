@@ -3,11 +3,13 @@
 from .fsk import FSKMode
 from .mfsk import MFSKMode
 from .ofdm import OFDMMode
+from .ofdm8 import OFDM8Mode
 
 MODES = {
     "fsk": FSKMode,
     "mfsk": MFSKMode,
     "ofdm": OFDMMode,
+    "ofdm8": OFDM8Mode,
 }
 
 def get_mode(name: str):
