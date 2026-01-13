@@ -1,29 +1,25 @@
 # Audio-Comm
 
-Comunicacion de texto a traves de senales de audio usando modulacion por desplazamiento de frecuencia (FSK).
+Comunicacion de texto a traves de senales de audio usando diferentes modos de modulacion.
 
-## Como funciona
+## Modos disponibles
 
-El sistema codifica texto en audio asignando una frecuencia unica a cada caracter:
+| Modo | Velocidad | Descripcion | Robustez |
+|------|-----------|-------------|----------|
+| **FSK** | ~10 chars/s | 1 frecuencia por caracter | Media |
+| **MFSK** | ~11 chars/s | 4 frecuencias simultaneas | Alta |
+| **OFDM** | ~7 chars/s | 4 canales FSK paralelos | Alta |
 
-- **Frecuencia base**: 400 Hz (espacio)
-- **Incremento**: 25 Hz por caracter
-- **Rango total**: 400 Hz - 2775 Hz (95 caracteres ASCII)
-- **Duracion por caracter**: 100 ms
-
-Ejemplo de mapeo:
-```
-' ' (espacio) = 400 Hz
-'A' = 1025 Hz
-'a' = 1675 Hz
-'0' = 800 Hz
-```
+Los modos MFSK y OFDM incluyen:
+- Tono de sincronizacion (preambulo)
+- Correccion de errores por repeticion
+- Deteccion adaptativa de energia
 
 ## Requisitos
 
 - Python 3.11+
 - [uv](https://github.com/astral-sh/uv) (gestor de paquetes)
-- Microfono (para decodificar)
+- Microfono (para decodificar en tiempo real)
 - Parlantes o audifonos (para transmitir)
 
 ## Instalacion
@@ -38,125 +34,159 @@ uv sync
 ### Codificar texto a audio
 
 ```bash
-uv run python encode.py "tu mensaje aqui"
+# Modo FSK (default, compatible con version anterior)
+uv run python encode.py "tu mensaje"
+
+# Modo MFSK (4 frecuencias simultaneas, con correccion)
+uv run python encode.py "tu mensaje" --mode mfsk
+
+# Modo OFDM (4 canales paralelos, muy robusto)
+uv run python encode.py "tu mensaje" --mode ofdm
+
+# Especificar archivo de salida
+uv run python encode.py "mensaje" --mode mfsk -o salida.wav
 ```
 
-**Parametros:**
-- Texto de hasta 100 caracteres
-- Genera archivo `audio.wav` en el directorio actual
-
 **Ejemplo:**
-```bash
-$ uv run python encode.py "Hola Guatemala!"
+```
+$ uv run python encode.py "Hola mundo!" --mode mfsk
 
-Codificando: Hola Guatemala!
-Longitud: 15 caracteres
+Modo: MFSK - 4 frecuencias simultaneas, ~30 chars/s (con correccion)
+Codificando: Hola mundo!
+Longitud: 11 caracteres
 Archivo generado: audio.wav
-Duracion: 1.50s
+Duracion: 1.15s (9.6 chars/s)
 ```
 
 ### Decodificar audio
 
 ```bash
+# Desde archivo (recomendado para MFSK/OFDM)
+uv run python decode.py --mode mfsk --file audio.wav
+
+# Tiempo real desde microfono (solo FSK)
 uv run python decode.py
+
+# Grabar N segundos y decodificar
+uv run python decode.py --mode mfsk --record 5
 ```
 
-**Funcionamiento:**
-1. Abre el microfono y espera senal
-2. Detecta frecuencias usando FFT
-3. Muestra texto decodificado en tiempo real
-4. Presiona `Ctrl+C` para terminar
-
 **Ejemplo:**
-```bash
-$ uv run python decode.py
+```
+$ uv run python decode.py --mode mfsk --file audio.wav
 
-Iniciando decodificador de audio...
-Presiona Ctrl+C para detener
-
-╭─────────── Decodificado ───────────╮
-│ Hola Guatemala!                    │
-╰────────────────────────────────────╯
-
-^C
-Texto final: Hola Guatemala!
+Modo: MFSK - 4 frecuencias simultaneas, ~30 chars/s (con correccion)
+Decodificando archivo: audio.wav
+╭──────────────────── Decodificado ────────────────────╮
+│ Hola mundo!                                          │
+╰──────────────────────────────────────────────────────╯
 ```
 
 ## Prueba rapida
 
-1. **Terminal 1** - Inicia el decodificador:
+### Opcion 1: Decodificar desde archivo (mas confiable)
+
+```bash
+# Codificar
+uv run python encode.py "Mensaje de prueba" --mode mfsk
+
+# Decodificar
+uv run python decode.py --mode mfsk --file audio.wav
+```
+
+### Opcion 2: Transmision por aire
+
+1. **Terminal 1** - Decodificador:
    ```bash
-   uv run python decode.py
+   uv run python decode.py --mode mfsk --record 5
    ```
 
-2. **Terminal 2** - Genera y reproduce el audio:
+2. **Terminal 2** - Reproduce el audio:
    ```bash
-   uv run python encode.py "Mensaje secreto"
-
-   # macOS
-   afplay audio.wav
-
-   # Linux
-   aplay audio.wav
-
-   # Windows
-   start audio.wav
+   uv run python encode.py "Hola!" --mode mfsk
+   afplay audio.wav  # macOS
    ```
 
-3. Asegurate que el audio se reproduzca cerca del microfono
+## Arquitectura tecnica
+
+### Modo FSK (Frequency Shift Keying)
+- 1 frecuencia por caracter ASCII
+- Frecuencia base: 400 Hz
+- Incremento: 25 Hz por caracter
+- Rango: 400-2775 Hz
+- Sin correccion de errores
+
+### Modo MFSK (Multi-FSK)
+- 4 canales de frecuencia simultaneos
+- Cada canal codifica 4 bits (nibble)
+- 2 bytes por simbolo (50ms)
+- **Sincronizacion**: Tono de 1000 Hz por 150ms
+- **Correccion**: Cada byte se repite 3 veces (votacion mayoritaria)
+- Canales: 500-1250 Hz, 1400-2150 Hz, 2300-3050 Hz, 3200-3950 Hz
+
+### Modo OFDM-lite
+- 4 canales FSK paralelos
+- Cada canal usa 4 frecuencias (2 bits)
+- 1 byte por simbolo (60ms)
+- **Sincronizacion**: Tono de 1000 Hz por 150ms
+- **Correccion**: Cada byte se repite 2 veces
+- Canales bien separados: 500, 1000, 1500, 2000 Hz base
+
+### Modulo de sincronizacion (`modes/sync.py`)
+- Generacion de tono de sincronizacion
+- Deteccion de inicio de mensaje
+- Umbral adaptativo de energia
+- Funciones de repeticion/votacion para correccion de errores
+
+## Especificaciones
+
+| Parametro | FSK | MFSK | OFDM |
+|-----------|-----|------|------|
+| Sample rate | 44100 Hz | 44100 Hz | 44100 Hz |
+| Bits por muestra | 16-bit | 16-bit | 16-bit |
+| Duracion simbolo | 100 ms | 50 ms | 60 ms |
+| Bytes por simbolo | ~1 | 2 | 1 |
+| Repeticiones | 1 | 3 | 2 |
+| Sync tone | No | Si | Si |
+| Max caracteres | 100 | 500 | 500 |
 
 ## Caracteres soportados
 
-Todos los caracteres ASCII imprimibles (95 caracteres):
+Todos los caracteres UTF-8 en modos MFSK/OFDM.
 
+En modo FSK, solo ASCII imprimibles (95 caracteres):
 ```
  !"#$%&'()*+,-./0123456789:;<=>?@
 ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`
 abcdefghijklmnopqrstuvwxyz{|}~
 ```
 
-**Nota:** Caracteres especiales como tildes (á, é, ñ) no estan soportados.
-
-## Especificaciones tecnicas
-
-| Parametro | Valor |
-|-----------|-------|
-| Sample rate | 44100 Hz |
-| Bits por muestra | 16-bit PCM |
-| Canales | Mono |
-| Duracion por caracter | 100 ms |
-| Frecuencia minima | 400 Hz |
-| Frecuencia maxima | 2775 Hz |
-| Envelope fade | 5 ms |
-
 ## Limitaciones
 
-- **Distancia**: Funciona mejor a corta distancia (< 1 metro)
-- **Ruido**: Ambientes ruidosos pueden causar errores
-- **Velocidad**: 10 caracteres por segundo
-- **Longitud**: Maximo 100 caracteres por mensaje
+- **Distancia**: < 1 metro para transmision por aire
+- **Ruido**: Ambientes ruidosos reducen precision
+- **Eco**: Evitar espacios con mucha reverberacion
 
 ## Troubleshooting
 
-### "No se detecto ninguna senal"
+### "No se pudo decodificar el mensaje"
 
-- Verifica que el microfono este activo
-- Sube el volumen del audio
-- Acerca el parlante al microfono
-- Verifica permisos de microfono en el sistema
+1. Verifica que uses el mismo modo para encode/decode
+2. Sube el volumen del audio
+3. Prueba decodificar desde archivo en lugar de microfono
 
-### Caracteres incorrectos
-
-- Reduce el ruido ambiental
-- Asegurate que no haya eco
-- Prueba con audifonos reproduciendo directo al microfono
-
-### Error de sounddevice
+### Errores de sounddevice
 
 ```bash
-# macOS - permite acceso al microfono
-# Ve a Preferencias del Sistema > Seguridad > Privacidad > Microfono
+# macOS - permisos de microfono
+# Preferencias del Sistema > Seguridad > Privacidad > Microfono
 
-# Linux - instala dependencias de audio
+# Linux
 sudo apt install libportaudio2
 ```
+
+### Texto con caracteres incorrectos
+
+- Usa modo MFSK o OFDM (tienen correccion de errores)
+- Reduce ruido ambiental
+- Acerca el parlante al microfono

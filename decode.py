@@ -1,97 +1,51 @@
 #!/usr/bin/env python3
 """Escucha audio y decodifica el texto."""
 
+import argparse
 import numpy as np
 import sounddevice as sd
+from scipy.io import wavfile
 from rich.console import Console
 from rich.live import Live
 from rich.panel import Panel
 
+from modes import get_mode, MODES
+
 console = Console()
-
-# Configuracion (debe coincidir con encode.py)
 SAMPLE_RATE = 44100
-CHAR_DURATION = 0.1
-FREQ_BASE = 400
-FREQ_STEP = 25
 
-CHARSET = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
 
-def freq_to_char(freq: float) -> str:
-    """Convierte frecuencia al caracter correspondiente."""
-    idx = round((freq - FREQ_BASE) / FREQ_STEP)
-    if 0 <= idx < len(CHARSET):
-        return CHARSET[idx]
-    return "?"
-
-def detect_frequency(audio_chunk: np.ndarray) -> float:
-    """Detecta la frecuencia dominante usando FFT."""
-    if len(audio_chunk) == 0:
-        return 0
-
-    # Aplicar ventana de Hanning
-    windowed = audio_chunk * np.hanning(len(audio_chunk))
-
-    # FFT
-    fft = np.abs(np.fft.rfft(windowed))
-    freqs = np.fft.rfftfreq(len(windowed), 1/SAMPLE_RATE)
-
-    # Filtrar rango de frecuencias esperado
-    min_freq = FREQ_BASE - 50
-    max_freq = FREQ_BASE + (len(CHARSET) * FREQ_STEP) + 50
-    mask = (freqs >= min_freq) & (freqs <= max_freq)
-
-    if not np.any(mask):
-        return 0
-
-    fft_filtered = fft.copy()
-    fft_filtered[~mask] = 0
-
-    # Encontrar pico
-    peak_idx = np.argmax(fft_filtered)
-    return freqs[peak_idx]
-
-def main():
-    console.print("[cyan]Iniciando decodificador de audio...[/cyan]")
+def decode_realtime(mode):
+    """Decodifica audio en tiempo real desde microfono (solo FSK)."""
+    console.print("[cyan]Iniciando decodificador en tiempo real...[/cyan]")
     console.print("[dim]Presiona Ctrl+C para detener[/dim]")
     console.print()
 
-    samples_per_char = int(SAMPLE_RATE * CHAR_DURATION)
+    chunk_size = mode.get_chunk_size()
     decoded_text = ""
     buffer = np.array([])
-
-    # Umbral de energia minima para detectar senal
     ENERGY_THRESHOLD = 0.01
-    silence_counter = 0
-    MAX_SILENCE = 20  # chunks de silencio antes de mostrar resultado
 
     def audio_callback(indata, frames, time, status):
-        nonlocal buffer, decoded_text, silence_counter
+        nonlocal buffer, decoded_text
 
-        # Convertir a mono si es necesario
         audio = indata[:, 0] if len(indata.shape) > 1 else indata.flatten()
         buffer = np.concatenate([buffer, audio])
 
-        # Procesar cuando tengamos suficientes muestras
-        while len(buffer) >= samples_per_char:
-            chunk = buffer[:samples_per_char]
-            buffer = buffer[samples_per_char:]
+        while len(buffer) >= chunk_size:
+            chunk = buffer[:chunk_size]
+            buffer = buffer[chunk_size:]
 
-            # Calcular energia del chunk
             energy = np.sqrt(np.mean(chunk**2))
 
             if energy > ENERGY_THRESHOLD:
-                silence_counter = 0
-                freq = detect_frequency(chunk)
-                if freq > 0:
-                    char = freq_to_char(freq)
+                char = mode.decode_chunk(chunk)
+                if char:
                     decoded_text += char
-            else:
-                silence_counter += 1
 
     try:
         with sd.InputStream(samplerate=SAMPLE_RATE, channels=1,
-                          callback=audio_callback, blocksize=samples_per_char):
+                          callback=audio_callback, blocksize=chunk_size):
             with Live(Panel("[dim]Esperando senal...[/dim]"), refresh_per_second=10, console=console) as live:
                 while True:
                     if decoded_text:
@@ -104,6 +58,115 @@ def main():
             console.print(f"\n[green]Texto final:[/green] {decoded_text}")
         else:
             console.print("\n[yellow]No se detecto ninguna senal[/yellow]")
+
+
+def decode_file(mode, filepath: str):
+    """Decodifica audio desde archivo WAV."""
+    console.print(f"[cyan]Decodificando archivo:[/cyan] {filepath}")
+
+    try:
+        sample_rate, audio = wavfile.read(filepath)
+    except FileNotFoundError:
+        console.print(f"[red]Error: No se encontro el archivo {filepath}[/red]")
+        return
+
+    # Normalizar a float
+    if audio.dtype == np.int16:
+        audio = audio.astype(np.float64) / 32767
+    elif audio.dtype == np.int32:
+        audio = audio.astype(np.float64) / 2147483647
+
+    # Convertir a mono si es estereo
+    if len(audio.shape) > 1:
+        audio = audio[:, 0]
+
+    # Usar decode_full para MFSK y OFDM
+    if hasattr(mode, 'decode_full'):
+        text = mode.decode_full(audio)
+    else:
+        # Para FSK, decodificar chunk por chunk
+        chunk_size = mode.get_chunk_size()
+        text = ""
+        for i in range(0, len(audio), chunk_size):
+            chunk = audio[i:i+chunk_size]
+            if len(chunk) >= chunk_size * 0.8:
+                char = mode.decode_chunk(chunk)
+                if char:
+                    text += char
+
+    if text:
+        console.print(Panel(f"[green]{text}[/green]", title="Decodificado"))
+    else:
+        console.print("[yellow]No se pudo decodificar el mensaje[/yellow]")
+
+
+def decode_recording(mode, duration: float):
+    """Graba audio y luego decodifica."""
+    console.print(f"[cyan]Grabando {duration}s de audio...[/cyan]")
+
+    audio = sd.rec(int(SAMPLE_RATE * duration), samplerate=SAMPLE_RATE,
+                   channels=1, dtype=np.float64)
+    sd.wait()
+
+    console.print("[cyan]Decodificando...[/cyan]")
+
+    audio = audio.flatten()
+
+    if hasattr(mode, 'decode_full'):
+        text = mode.decode_full(audio)
+    else:
+        chunk_size = mode.get_chunk_size()
+        text = ""
+        ENERGY_THRESHOLD = 0.01
+        for i in range(0, len(audio), chunk_size):
+            chunk = audio[i:i+chunk_size]
+            if len(chunk) >= chunk_size * 0.8:
+                energy = np.sqrt(np.mean(chunk**2))
+                if energy > ENERGY_THRESHOLD:
+                    char = mode.decode_chunk(chunk)
+                    if char:
+                        text += char
+
+    if text:
+        console.print(Panel(f"[green]{text}[/green]", title="Decodificado"))
+    else:
+        console.print("[yellow]No se pudo decodificar el mensaje[/yellow]")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Decodifica audio a texto")
+    parser.add_argument(
+        "--mode", "-m",
+        choices=list(MODES.keys()),
+        default="fsk",
+        help="Modo de modulacion (default: fsk)"
+    )
+    parser.add_argument(
+        "--file", "-f",
+        help="Decodificar desde archivo WAV"
+    )
+    parser.add_argument(
+        "--record", "-r",
+        type=float,
+        help="Grabar N segundos y decodificar"
+    )
+    args = parser.parse_args()
+
+    mode = get_mode(args.mode)
+    console.print(f"[cyan]Modo:[/cyan] {mode.name} - {mode.description}")
+
+    if args.file:
+        decode_file(mode, args.file)
+    elif args.record:
+        decode_recording(mode, args.record)
+    else:
+        if args.mode == "fsk":
+            decode_realtime(mode)
+        else:
+            console.print("[yellow]Modos MFSK/OFDM requieren --file o --record[/yellow]")
+            console.print("[dim]Ejemplo: decode.py -m mfsk -f audio.wav[/dim]")
+            console.print("[dim]Ejemplo: decode.py -m mfsk -r 5[/dim]")
+
 
 if __name__ == "__main__":
     main()
